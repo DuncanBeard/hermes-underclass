@@ -1,0 +1,5 @@
+name: underclass
+kind: model-provider
+version: 1.0.0
+description: Underclass proxy provider with a shortlist of the latest model in each family.
+author: Duncan Beard
