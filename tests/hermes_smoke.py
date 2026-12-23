@@ -1,6 +1,7 @@
 """Run with the Python interpreter that has Hermes Agent installed."""
 
 import argparse
+import io
 import json
 import os
 import shutil
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +20,7 @@ KEY = "underclass-test-only"
 
 class Proxy(BaseHTTPRequestHandler):
     def do_GET(self):
+        self.server.gets.append((self.path, "Authorization" in self.headers))
         if self.path != "/v1/models":
             return self.send_error(404)
         if self.headers.get("Authorization") != f"Bearer {KEY}":
@@ -119,6 +122,58 @@ def check(server, url):
     print("ok: catalog, refresh, typed model, authentication, API modes")
 
 
+def check_setup(server, url):
+    from hermes_cli.config import load_config
+    from providers import get_provider_profile
+
+    provider = get_provider_profile("underclass")
+    assert provider.description.startswith("Underclass (")
+    root = url.removesuffix("/v1")
+    bad = root + "/wrong/v1"
+    env_file = Path(os.environ["HERMES_HOME"]) / ".env"
+    server.catalog = {"data": [{"id": mid} for mid in ("auto", "gpt-6.11", "claude-opus-5.5")]}
+
+    def run(*replies, selection=None):
+        answers = iter(replies)
+        output = io.StringIO()
+        server.gets.clear()
+        with (
+            patch("hermes_cli.cli_output.line_input", side_effect=answers),
+            patch("hermes_cli.setup.masked_secret_prompt", side_effect=answers),
+            patch("hermes_cli.auth_model_picker.prompt_model_selection", return_value=selection) as picker,
+            patch.dict(os.environ, UNDERCLASS_PROXY_KEY="stale-proxy-key", UNDERCLASS_BASE_URL=bad),
+            redirect_stdout(output),
+        ):
+            provider.model_setup_flow(load_config(), "", None)
+        text = output.getvalue()
+        assert not list(answers), "Setup stopped before offering a retry"
+        assert not any(secret in text for secret in ("Error response", "stale-proxy-key", KEY))
+        assert not any(auth for path, auth in server.gets if path.startswith("/wrong")), server.gets
+        return picker, text
+
+    picker, text = run("", "")
+    assert "404" in text and not picker.called, text
+    assert server.gets == [("/wrong/v1/models", False)], server.gets
+    with patch.object(server, "catalog", {"error": "not a catalog"}):
+        picker, text = run(root, KEY, "")
+        assert "did not return a model catalog" in text and not picker.called, text
+    picker, text = run(root, KEY)
+    assert picker.called
+    assert not env_file.exists() or "UNDERCLASS_" not in env_file.read_text()
+    assert (load_config().get("model") or {}).get("provider") != "underclass"
+
+    picker, text = run("", root, "bad-key", KEY, selection="gpt-6.11")
+    assert "404" in text and "401" in text, text
+    assert picker.call_args.args[0] == ["auto", "gpt-6.11", "claude-opus-5.5"]
+    model = load_config()["model"]
+    assert (model["provider"], model["default"], model["base_url"]) == ("underclass", "gpt-6.11", url)
+    assert not model.get("api_mode")
+    saved = env_file.read_text()
+    assert f"UNDERCLASS_BASE_URL={url}" in saved and "/wrong" not in saved
+    assert f"UNDERCLASS_PROXY_KEY={KEY}" in saved
+    print("ok: hermes model setup retries a wrong URL and a rejected key")
+
+
 def check_chat(server):
     import hermes_cli
 
@@ -151,6 +206,7 @@ def main():
         dest.mkdir(parents=True)
         for filename in ("__init__.py", "plugin.yaml"):
             shutil.copy2(PLUGIN / filename, dest)
+        server.gets = []
         url = f"http://127.0.0.1:{server.server_port}/v1"
         env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
         env.update(
@@ -162,6 +218,7 @@ def main():
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
                 check(server, url)
+                check_setup(server, url)
                 if args.chat:
                     check_chat(server)
             finally:
