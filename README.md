@@ -13,31 +13,53 @@ Use a Hermes Agent build with `ProviderProfile.api_mode_for_model`. You don't ne
 GitHub Copilot plugin. If Desktop connects to WSL or a remote gateway, install the plugin
 in that backend's active profile, not on the display machine.
 
-1. Install the plugin in the active profile:
+```sh
+hermes plugins install DuncanBeard/hermes-underclass --enable
+```
+
+## Set up the provider
+
+1. In the same profile, run:
 
    ```sh
-   hermes plugins install DuncanBeard/hermes-underclass
+   hermes model
    ```
 
-2. Set these variables in the active profile's `.env` file (`~/.hermes/.env` by default).
-   Use the Underclass proxy key, not the web UI token or a subscription credential.
-   Omit the second line for a local server on the default port. For a remote server,
-   use HTTPS and include `/v1`.
+2. Choose **Underclass (GitHub Copilot and ChatGPT via your proxy)**. Enter the URL
+   of your Underclass server. The default is `http://127.0.0.1:8080/v1`. If another
+   client already connects to this proxy, use the same host and port as that client.
+   For a remote server, use HTTPS.
 
-   ```dotenv
-   UNDERCLASS_PROXY_KEY=replace-with-your-proxy-key
-   UNDERCLASS_BASE_URL=http://127.0.0.1:8080/v1
-   ```
+3. If prompted, enter your Underclass proxy key. Don't use a web UI token or a
+   subscription credential. If you change the server address, enter the key again.
 
-3. Restart the Hermes backend. Open the Desktop model picker and refresh the list.
-   Select a model under **Underclass**. A cold picker may be empty until Hermes finishes
-   its first catalog request. Hermes can keep its last cached list if the proxy is offline.
+4. Select a model from the live list. Hermes saves the URL and key only after you
+   choose a model. To use the provider in Desktop, restart the backend and refresh
+   the picker.
+
+If you see HTTP 404, check the port and path. The proxy must serve `GET /v1/models`.
+HTTP 401 with a key means the proxy rejected it. Check `UNDERCLASS_PROXY_KEY`.
+
+### Configure without the wizard
+
+Set these variables in the active profile's `.env` file. Include `/v1` in
+`UNDERCLASS_BASE_URL`. Omit the URL variable if the proxy uses the default address.
+
+```dotenv
+UNDERCLASS_PROXY_KEY=replace-with-your-proxy-key
+UNDERCLASS_BASE_URL=http://127.0.0.1:8080/v1
+```
+
+Hermes can keep its last cached list while the proxy is offline. On a fresh
+profile, refresh the model picker after the first catalog request finishes.
+
+With `plugins.isolation: host`, Hermes owns the prompts. Use the full API URL ending
+in `/v1`. If you see only `Model name:`, check that the URL and key work for that proxy.
 
 ## Manual installation
 
-To install from a checkout instead of using the command in step 1, run one of the
-following from the repository root. If you use a non-default profile, set `HERMES_HOME`
-to its directory first.
+Run one of these commands from the repository root. If you use a non-default
+profile, set `HERMES_HOME` to its directory first.
 
 Bash:
 
@@ -56,7 +78,7 @@ New-Item -ItemType Directory -Force $dest | Out-Null
 Copy-Item -Path .\__init__.py, .\plugin.yaml -Destination $dest
 ```
 
-Then follow steps 2 and 3 above to configure the profile and restart Hermes.
+Then run `hermes model` as described above.
 
 ## Select a model outside the shortlist
 
@@ -82,6 +104,7 @@ From the repository root, use the Python environment that contains Hermes Agent:
 python tests/hermes_smoke.py --chat
 ```
 
-The test uses a temporary Hermes home and a loopback proxy. It checks the picker and
-streams two fixture replies through the Hermes CLI. Omit `--chat` to skip the CLI calls.
+The test uses a temporary Hermes home and a loopback proxy. It checks the picker,
+URL and key retries, and cancellation. It also streams two fixture replies through
+the Hermes CLI. Omit `--chat` to skip the CLI calls.
 Neither check needs a subscription.
